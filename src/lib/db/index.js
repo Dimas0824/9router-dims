@@ -62,6 +62,13 @@ export {
   appendRequestLog, getRecentLogs,
 } from "./repos/usageRepo.js";
 
+export {
+  USAGE_PERIODS, USAGE_METRICS, USAGE_BREAKDOWN_GROUPS,
+  getUsageAnalytics, getUsageBreakdown,
+  getUsageAnalyticsRequests, getUsageAnalyticsExport,
+  redactRequestDetail,
+} from "./repos/usageAnalyticsRepo.js";
+
 // Request details
 export {
   saveRequestDetail, getRequestDetails, getRequestDetailById,
