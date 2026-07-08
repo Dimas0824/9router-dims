@@ -1,5 +1,5 @@
 // Latest schema version — bumped when a migration is added in ./migrations/
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const PRAGMA_SQL = `
 PRAGMA journal_mode = WAL;
@@ -123,6 +123,13 @@ export const TABLES = {
       "CREATE INDEX IF NOT EXISTS idx_uh_provider ON usageHistory(provider)",
       "CREATE INDEX IF NOT EXISTS idx_uh_model ON usageHistory(model)",
       "CREATE INDEX IF NOT EXISTS idx_uh_conn ON usageHistory(connectionId)",
+      "CREATE INDEX IF NOT EXISTS idx_uh_status ON usageHistory(status)",
+      "CREATE INDEX IF NOT EXISTS idx_uh_endpoint ON usageHistory(endpoint)",
+      "CREATE INDEX IF NOT EXISTS idx_uh_api_key ON usageHistory(apiKey)",
+      "CREATE INDEX IF NOT EXISTS idx_uh_ts_provider ON usageHistory(timestamp DESC, provider)",
+      "CREATE INDEX IF NOT EXISTS idx_uh_ts_model ON usageHistory(timestamp DESC, model)",
+      "CREATE INDEX IF NOT EXISTS idx_uh_ts_conn ON usageHistory(timestamp DESC, connectionId)",
+      "CREATE INDEX IF NOT EXISTS idx_uh_ts_status ON usageHistory(timestamp DESC, status)",
     ],
   },
   usageDaily: {
@@ -146,6 +153,11 @@ export const TABLES = {
       "CREATE INDEX IF NOT EXISTS idx_rd_provider ON requestDetails(provider)",
       "CREATE INDEX IF NOT EXISTS idx_rd_model ON requestDetails(model)",
       "CREATE INDEX IF NOT EXISTS idx_rd_conn ON requestDetails(connectionId)",
+      "CREATE INDEX IF NOT EXISTS idx_rd_status ON requestDetails(status)",
+      "CREATE INDEX IF NOT EXISTS idx_rd_ts_provider ON requestDetails(timestamp DESC, provider)",
+      "CREATE INDEX IF NOT EXISTS idx_rd_ts_model ON requestDetails(timestamp DESC, model)",
+      "CREATE INDEX IF NOT EXISTS idx_rd_ts_conn ON requestDetails(timestamp DESC, connectionId)",
+      "CREATE INDEX IF NOT EXISTS idx_rd_ts_status ON requestDetails(timestamp DESC, status)",
     ],
   },
 };
