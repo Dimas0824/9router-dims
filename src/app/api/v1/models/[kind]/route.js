@@ -1,4 +1,4 @@
-import { buildModelsList } from "../route.js";
+import { buildModelsList, filterModelsForApiKeyRequest } from "../route.js";
 
 // URL slug → service kind(s). `web` covers both webSearch and webFetch.
 const KIND_SLUG_MAP = {
@@ -42,7 +42,9 @@ export async function GET(_request, { params }) {
     }
 
     const data = await buildModelsList(kindFilter);
-    return Response.json({ object: "list", data }, {
+    const filtered = await filterModelsForApiKeyRequest(_request, data);
+    if (filtered.error) return filtered.error;
+    return Response.json({ object: "list", data: filtered.models }, {
       headers: { "Access-Control-Allow-Origin": "*" },
     });
   } catch (error) {

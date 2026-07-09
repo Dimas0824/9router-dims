@@ -1,5 +1,5 @@
 // Latest schema version — bumped when a migration is added in ./migrations/
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 5;
 
 export const PRAGMA_SQL = `
 PRAGMA journal_mode = WAL;
@@ -79,8 +79,24 @@ export const TABLES = {
       machineId: "TEXT",
       isActive: "INTEGER DEFAULT 1",
       createdAt: "TEXT NOT NULL",
+      updatedAt: "TEXT",
+      quotaLimitTokens: "INTEGER",
+      quotaPeriod: "TEXT DEFAULT 'none'",
+      quotaUsedTokens: "INTEGER DEFAULT 0",
+      quotaPeriodStartedAt: "TEXT",
+      quotaPeriodEndsAt: "TEXT",
+      expiresAt: "TEXT",
+      allowedModels: "TEXT",
+      usagePinHash: "TEXT",
+      usagePinUpdatedAt: "TEXT",
     },
-    indexes: ["CREATE INDEX IF NOT EXISTS idx_ak_key ON apiKeys(key)"],
+    indexes: [
+      "CREATE INDEX IF NOT EXISTS idx_ak_key ON apiKeys(key)",
+      "CREATE INDEX IF NOT EXISTS idx_ak_active ON apiKeys(isActive)",
+      "CREATE INDEX IF NOT EXISTS idx_ak_expiry ON apiKeys(expiresAt)",
+      "CREATE INDEX IF NOT EXISTS idx_ak_quota_window ON apiKeys(quotaPeriodEndsAt)",
+      "CREATE INDEX IF NOT EXISTS idx_ak_name_nocase ON apiKeys(name COLLATE NOCASE)",
+    ],
   },
   combos: {
     columns: {

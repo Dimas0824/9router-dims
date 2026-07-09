@@ -14,6 +14,8 @@ import { resolveCopilotModels } from "open-sse/services/copilotModels.js";
 import { resolveClinepassModels } from "open-sse/services/clinepassModels.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { capabilitiesFromServiceKind } from "open-sse/providers/capabilities.js";
+import { validateApiKeyStatus } from "@/lib/localDb";
+import { extractApiKey } from "@/sse/services/auth";
 
 // Per-provider live model resolvers. Each receives a connection record and
 // returns { models: [{ id, name? }, ...] } | null on failure.
@@ -458,6 +460,29 @@ export async function buildModelsList(kindFilter) {
   return dedupedModels;
 }
 
+export async function filterModelsForApiKeyRequest(request, models) {
+  const apiKey = extractApiKey(request);
+  if (!apiKey) return { models };
+
+  const validation = await validateApiKeyStatus(apiKey, { resetExpiredPeriod: false });
+  if (!validation.valid) {
+    return {
+      error: Response.json(
+        { error: { message: validation.message, type: validation.reason } },
+        {
+          status: validation.httpStatus,
+          headers: { "Access-Control-Allow-Origin": "*" },
+        }
+      ),
+    };
+  }
+
+  const allowedModels = validation.key.allowedModels;
+  if (allowedModels === null) return { models };
+  const allowed = new Set(allowedModels);
+  return { models: models.filter((model) => allowed.has(model.id)) };
+}
+
 /**
  * Handle CORS preflight
  */
@@ -475,10 +500,12 @@ export async function OPTIONS() {
  * GET /v1/models - OpenAI compatible models list (LLM/chat models only by default).
  * For other capabilities use /v1/models/{kind} (image, tts, stt, embedding, image-to-text, web).
  */
-export async function GET() {
+export async function GET(request) {
   try {
     const data = await buildModelsList([LLM_KIND]);
-    return Response.json({ object: "list", data }, {
+    const filtered = await filterModelsForApiKeyRequest(request, data);
+    if (filtered.error) return filtered.error;
+    return Response.json({ object: "list", data: filtered.models }, {
       headers: { "Access-Control-Allow-Origin": "*" },
     });
   } catch (error) {

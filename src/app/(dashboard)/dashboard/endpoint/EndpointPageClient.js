@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import PropTypes from "prop-types";
 import { Card, Button, Input, Modal, CardSkeleton, Toggle, ConfirmModal } from "@/shared/components";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
@@ -17,13 +17,28 @@ import EndpointRow from "./components/EndpointRow";
 import StatusAlert from "./components/StatusAlert";
 import Tooltip from "./components/Tooltip";
 import SecurityWarning from "./components/SecurityWarning";
+
+const EMPTY_KEY_FORM = {
+  name: "",
+  quotaPeriod: "none",
+  quotaLimitTokens: "",
+  expiresAt: "",
+  modelAccess: "all",
+  allowedModels: [],
+  usagePin: "",
+};
+
 export default function APIPageClient({ machineId }) {
   const [keys, setKeys] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
-  const [newKeyName, setNewKeyName] = useState("");
+  const [keyForm, setKeyForm] = useState(EMPTY_KEY_FORM);
+  const [editingKey, setEditingKey] = useState(null);
   const [createdKey, setCreatedKey] = useState(null);
   const [confirmState, setConfirmState] = useState(null);
+  const [modelCatalog, setModelCatalog] = useState([]);
+  const [modelCatalogStatus, setModelCatalogStatus] = useState("idle");
+  const [modelSearch, setModelSearch] = useState("");
 
   const [requireApiKey, setRequireApiKey] = useState(false);
   const [requireLogin, setRequireLogin] = useState(true);
@@ -88,6 +103,98 @@ export default function APIPageClient({ machineId }) {
 
   // Security gate: block remote exposure while dashboard uses default password or login is off.
   const isLoginUnsafe = !requireLogin || !hasPassword;
+
+  const resetKeyForm = () => {
+    setKeyForm(EMPTY_KEY_FORM);
+    setEditingKey(null);
+    setModelSearch("");
+  };
+
+  const updateKeyForm = (field, value) => {
+    setKeyForm((prev) => ({
+      ...prev,
+      [field]: value,
+      ...(field === "quotaPeriod" && value === "none" ? { quotaLimitTokens: "" } : {}),
+    }));
+  };
+
+  const toDatetimeLocalValue = (iso) => {
+    if (!iso) return "";
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return "";
+    const offsetMs = date.getTimezoneOffset() * 60000;
+    return new Date(date.getTime() - offsetMs).toISOString().slice(0, 16);
+  };
+
+  const buildKeyPayload = () => ({
+    name: keyForm.name.trim(),
+    quotaPeriod: keyForm.quotaPeriod,
+    quotaLimitTokens: keyForm.quotaPeriod === "none" ? null : Number(keyForm.quotaLimitTokens),
+    expiresAt: keyForm.expiresAt ? new Date(keyForm.expiresAt).toISOString() : null,
+    modelAccess: keyForm.modelAccess,
+    allowedModels: keyForm.modelAccess === "restricted" ? keyForm.allowedModels : null,
+    ...(!editingKey || keyForm.usagePin ? { usagePin: keyForm.usagePin } : {}),
+  });
+
+  const isKeyFormValid = () => {
+    if (!keyForm.name.trim()) return false;
+    if (!editingKey && (keyForm.usagePin.length < 6 || keyForm.usagePin.length > 128)) return false;
+    if (editingKey && keyForm.usagePin && (keyForm.usagePin.length < 6 || keyForm.usagePin.length > 128)) return false;
+    if (keyForm.modelAccess === "restricted" && keyForm.allowedModels.length === 0) return false;
+    if (keyForm.quotaPeriod !== "none") {
+      const n = Number(keyForm.quotaLimitTokens);
+      if (!Number.isFinite(n) || n <= 0) return false;
+    }
+    return true;
+  };
+
+  const filteredModels = useMemo(() => {
+    const query = modelSearch.trim().toLowerCase();
+    if (!query) return modelCatalog;
+    return modelCatalog.filter((model) =>
+      model.id.toLowerCase().includes(query)
+      || String(model.owned_by || "").toLowerCase().includes(query)
+      || String(model.kind || "").toLowerCase().includes(query)
+    );
+  }, [modelCatalog, modelSearch]);
+
+  const loadModelCatalog = useCallback(async () => {
+    setModelCatalogStatus("loading");
+    try {
+      const response = await fetch("/api/keys/models");
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Failed to fetch model catalog");
+      setModelCatalog(data.models || []);
+      setModelCatalogStatus("ready");
+    } catch (error) {
+      console.log("Error fetching API key model catalog:", error);
+      setModelCatalogStatus("error");
+    }
+  }, []);
+
+  useEffect(() => {
+    const modalOpen = showAddModal || Boolean(editingKey);
+    if (modalOpen && modelCatalogStatus === "idle") loadModelCatalog();
+  }, [showAddModal, editingKey, modelCatalogStatus, loadModelCatalog]);
+
+  const toggleAllowedModel = (modelId) => {
+    setKeyForm((prev) => {
+      const selected = new Set(prev.allowedModels);
+      if (selected.has(modelId)) selected.delete(modelId);
+      else selected.add(modelId);
+      return { ...prev, allowedModels: Array.from(selected) };
+    });
+  };
+
+  const selectVisibleModels = () => {
+    setKeyForm((prev) => ({
+      ...prev,
+      allowedModels: Array.from(new Set([
+        ...prev.allowedModels,
+        ...filteredModels.map((model) => model.id),
+      ])),
+    }));
+  };
   const unsafeReason = !requireLogin
     ? "Enable \"Require login\" and set a custom password before activating the tunnel."
     : "Change the default dashboard password before activating the tunnel.";
@@ -608,25 +715,77 @@ export default function APIPageClient({ machineId }) {
   };
 
   const handleCreateKey = async () => {
-    if (!newKeyName.trim()) return;
+    if (!isKeyFormValid()) return;
 
     try {
       const res = await fetch("/api/keys", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newKeyName }),
+        body: JSON.stringify(buildKeyPayload()),
       });
       const data = await res.json();
 
       if (res.ok) {
         setCreatedKey(data.key);
         await fetchData();
-        setNewKeyName("");
+        resetKeyForm();
         setShowAddModal(false);
       }
     } catch (error) {
       console.log("Error creating key:", error);
     }
+  };
+
+  const handleOpenEditKey = (key) => {
+    setEditingKey(key);
+    setKeyForm({
+      name: key.name || "",
+      quotaPeriod: key.quotaPeriod || "none",
+      quotaLimitTokens: key.quotaLimitTokens ? String(key.quotaLimitTokens) : "",
+      expiresAt: toDatetimeLocalValue(key.expiresAt),
+      modelAccess: key.modelAccess || (key.allowedModels === null ? "all" : "restricted"),
+      allowedModels: key.allowedModels || [],
+      usagePin: "",
+    });
+  };
+
+  const handleUpdateKey = async () => {
+    if (!editingKey || !isKeyFormValid()) return;
+
+    try {
+      const res = await fetch(`/api/keys/${editingKey.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildKeyPayload()),
+      });
+      const data = await res.json();
+
+      if (res.ok) {
+        setKeys(prev => prev.map(k => k.id === editingKey.id ? data.key : k));
+        resetKeyForm();
+      }
+    } catch (error) {
+      console.log("Error updating key:", error);
+    }
+  };
+
+  const handleResetKeyQuota = async (key) => {
+    setConfirmState({
+      title: "Reset API Key Quota",
+      message: `Reset quota usage for "${key.name}"?`,
+      onConfirm: async () => {
+        setConfirmState(null);
+        try {
+          const res = await fetch(`/api/keys/${key.id}/reset-quota`, { method: "POST" });
+          const data = await res.json();
+          if (res.ok) {
+            setKeys(prev => prev.map(k => k.id === key.id ? data.key : k));
+          }
+        } catch (error) {
+          console.log("Error resetting key quota:", error);
+        }
+      }
+    });
   };
 
   const handleDeleteKey = async (id) => {
@@ -660,7 +819,8 @@ export default function APIPageClient({ machineId }) {
         body: JSON.stringify({ isActive }),
       });
       if (res.ok) {
-        setKeys(prev => prev.map(k => k.id === id ? { ...k, isActive } : k));
+        const data = await res.json();
+        setKeys(prev => prev.map(k => k.id === id ? (data.key || { ...k, isActive }) : k));
       }
     } catch (error) {
       console.log("Error toggling key:", error);
@@ -670,6 +830,22 @@ export default function APIPageClient({ machineId }) {
   const maskKey = (fullKey) => {
     if (!fullKey || fullKey.length <= 10) return fullKey || "";
     return fullKey.slice(0, 6) + "•".repeat(fullKey.length - 10) + fullKey.slice(-4);
+  };
+
+  const formatTokenCount = (value) => Number(value || 0).toLocaleString();
+
+  const formatKeyDate = (value) => {
+    if (!value) return "Never";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "Invalid date";
+    return date.toLocaleString();
+  };
+
+  const getKeyStatus = (key) => {
+    if (key.status === "quota_exceeded" || key.isQuotaExceeded) return { label: "Quota exceeded", className: "bg-red-500/10 text-red-500" };
+    if (key.status === "expired" || key.isExpired) return { label: "Expired", className: "bg-red-500/10 text-red-500" };
+    if (key.status === "paused" || key.isActive === false) return { label: "Paused", className: "bg-orange-500/10 text-orange-500" };
+    return { label: "Active", className: "bg-emerald-500/10 text-emerald-500" };
   };
 
   const toggleKeyVisibility = (keyId) => {
@@ -955,7 +1131,10 @@ export default function APIPageClient({ machineId }) {
             <span className="material-symbols-outlined text-primary">vpn_key</span>
             API Keys
           </h2>
-          <Button icon="add" onClick={() => setShowAddModal(true)}>
+          <Button icon="add" onClick={() => {
+            resetKeyForm();
+            setShowAddModal(true);
+          }}>
             Create Key
           </Button>
         </div>
@@ -986,105 +1165,320 @@ export default function APIPageClient({ machineId }) {
             </div>
             <p className="text-text-main font-medium mb-1">No API keys yet</p>
             <p className="text-sm text-text-muted mb-4">Create your first API key to get started</p>
-            <Button icon="add" onClick={() => setShowAddModal(true)}>
+            <Button icon="add" onClick={() => {
+              resetKeyForm();
+              setShowAddModal(true);
+            }}>
               Create Key
             </Button>
           </div>
         ) : (
           <div className="flex flex-col">
-            {keys.map((key) => (
+            {keys.map((key) => {
+              const status = getKeyStatus(key);
+              const hasQuota = key.quotaPeriod && key.quotaPeriod !== "none" && key.quotaLimitTokens;
+              const quotaPercent = hasQuota ? Math.min(100, Math.max(0, key.quotaPercentUsed ?? Math.round((key.quotaUsedTokens / key.quotaLimitTokens) * 100))) : 0;
+              return (
               <div
                 key={key.id}
-                className={`group flex items-center justify-between py-3 border-b border-black/[0.03] dark:border-white/[0.03] last:border-b-0 ${key.isActive === false ? "opacity-60" : ""}`}
+                className={`group flex flex-col gap-3 py-3 border-b border-black/[0.03] dark:border-white/[0.03] last:border-b-0 ${key.isActive === false ? "opacity-70" : ""}`}
               >
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium">{key.name}</p>
-                  <div className="flex items-center gap-2 mt-1">
-                    <code className="text-xs text-text-muted font-mono">
-                      {visibleKeys.has(key.id) ? key.key : maskKey(key.key)}
-                    </code>
-                    <button
-                      onClick={() => toggleKeyVisibility(key.id)}
-                      className="p-1 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-all"
-                      title={visibleKeys.has(key.id) ? "Hide key" : "Show key"}
-                    >
-                      <span className="material-symbols-outlined text-[14px]">
-                        {visibleKeys.has(key.id) ? "visibility_off" : "visibility"}
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-sm font-medium truncate">{key.name}</p>
+                      <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${status.className}`}>
+                        {status.label}
                       </span>
+                    </div>
+                    <div className="flex items-center gap-2 mt-1">
+                      <code className="text-xs text-text-muted font-mono truncate">
+                        {visibleKeys.has(key.id) ? key.key : maskKey(key.key)}
+                      </code>
+                      <button
+                        onClick={() => toggleKeyVisibility(key.id)}
+                        className="p-1 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-all"
+                        title={visibleKeys.has(key.id) ? "Hide key" : "Show key"}
+                      >
+                        <span className="material-symbols-outlined text-[14px]">
+                          {visibleKeys.has(key.id) ? "visibility_off" : "visibility"}
+                        </span>
+                      </button>
+                      <button
+                        onClick={() => copy(key.key, key.id)}
+                        className="p-1 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-all"
+                        title="Copy key"
+                      >
+                        <span className="material-symbols-outlined text-[14px]">
+                          {copied === key.id ? "check" : "content_copy"}
+                        </span>
+                      </button>
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-muted">
+                      <span>Created {new Date(key.createdAt).toLocaleDateString()}</span>
+                      <span>Expires {formatKeyDate(key.expiresAt)}</span>
+                      <span>
+                        {key.allowedModels === null
+                          ? "All models"
+                          : `${key.allowedModels?.length || 0} allowed model${key.allowedModels?.length === 1 ? "" : "s"}`}
+                      </span>
+                      <span>{key.hasUsagePin ? "Usage PIN enabled" : "Usage PIN not set"}</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Toggle
+                      size="sm"
+                      checked={key.isActive ?? true}
+                      onChange={(checked) => {
+                        if (key.isActive && !checked) {
+                          setConfirmState({
+                            title: "Pause API Key",
+                            message: `Pause API key "${key.name}"?\n\nThis key will stop working immediately but can be resumed later.`,
+                            onConfirm: async () => {
+                              setConfirmState(null);
+                              handleToggleKey(key.id, checked);
+                            }
+                          });
+                        } else {
+                          handleToggleKey(key.id, checked);
+                        }
+                      }}
+                      title={key.isActive ? "Pause key" : "Resume key"}
+                    />
+                    <button
+                      onClick={() => handleOpenEditKey(key)}
+                      className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
+                      title="Edit key"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">edit</span>
                     </button>
                     <button
-                      onClick={() => copy(key.key, key.id)}
-                      className="p-1 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-all"
+                      onClick={() => handleResetKeyQuota(key)}
+                      className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all disabled:opacity-40"
+                      title="Reset quota"
+                      disabled={!hasQuota}
                     >
-                      <span className="material-symbols-outlined text-[14px]">
-                        {copied === key.id ? "check" : "content_copy"}
-                      </span>
+                      <span className="material-symbols-outlined text-[18px]">restart_alt</span>
+                    </button>
+                    <button
+                      onClick={() => handleDeleteKey(key.id)}
+                      className="p-2 hover:bg-red-500/10 rounded text-red-500 transition-all"
+                      title="Delete key"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">delete</span>
                     </button>
                   </div>
-                  <p className="text-xs text-text-muted mt-1">
-                    Created {new Date(key.createdAt).toLocaleDateString()}
-                  </p>
-                  {key.isActive === false && (
-                    <p className="text-xs text-orange-500 mt-1">Paused</p>
+                </div>
+                <div className="rounded-lg bg-surface-2/70 border border-border-subtle p-3">
+                  {hasQuota ? (
+                    <>
+                      <div className="flex items-center justify-between gap-3 text-xs">
+                        <span className="font-medium text-text-main">
+                          {formatTokenCount(key.quotaUsedTokens)} / {formatTokenCount(key.quotaLimitTokens)} tokens
+                        </span>
+                        <span className="text-text-muted">
+                          {formatTokenCount(key.quotaRemainingTokens)} remaining / {key.quotaPeriod}
+                        </span>
+                      </div>
+                      <div className="mt-2 h-1.5 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${quotaPercent >= 100 ? "bg-red-500" : "bg-primary"}`}
+                          style={{ width: `${quotaPercent}%` }}
+                        />
+                      </div>
+                      <p className="mt-1.5 text-[11px] text-text-muted">
+                        Period {formatKeyDate(key.quotaPeriodStartedAt)} - {formatKeyDate(key.quotaPeriodEndsAt)}
+                      </p>
+                    </>
+                  ) : (
+                    <div className="flex items-center justify-between gap-3 text-xs">
+                      <span className="font-medium text-text-main">Unlimited quota</span>
+                      <span className="text-text-muted">No token limit</span>
+                    </div>
                   )}
                 </div>
-                <div className="flex items-center gap-2">
-                  <Toggle
-                    size="sm"
-                    checked={key.isActive ?? true}
-                    onChange={(checked) => {
-                      if (key.isActive && !checked) {
-                        setConfirmState({
-                          title: "Pause API Key",
-                          message: `Pause API key "${key.name}"?\n\nThis key will stop working immediately but can be resumed later.`,
-                          onConfirm: async () => {
-                            setConfirmState(null);
-                            handleToggleKey(key.id, checked);
-                          }
-                        });
-                      } else {
-                        handleToggleKey(key.id, checked);
-                      }
-                    }}
-                    title={key.isActive ? "Pause key" : "Resume key"}
-                  />
-                  <button
-                    onClick={() => handleDeleteKey(key.id)}
-                    className="p-2 hover:bg-red-500/10 rounded text-red-500 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-all"
-                  >
-                    <span className="material-symbols-outlined text-[18px]">delete</span>
-                  </button>
-                </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </Card>
 
-      {/* Add Key Modal */}
+      {/* Create/Edit Key Modal */}
       <Modal
-        isOpen={showAddModal}
-        title="Create API Key"
+        isOpen={showAddModal || !!editingKey}
+        title={editingKey ? "Edit API Key" : "Create API Key"}
         onClose={() => {
           setShowAddModal(false);
-          setNewKeyName("");
+          resetKeyForm();
         }}
       >
         <div className="flex flex-col gap-4">
           <Input
             label="Key Name"
-            value={newKeyName}
-            onChange={(e) => setNewKeyName(e.target.value)}
+            value={keyForm.name}
+            onChange={(e) => updateKeyForm("name", e.target.value)}
             placeholder="Production Key"
           />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-sm font-medium text-text-main">Quota Period</span>
+              <select
+                value={keyForm.quotaPeriod}
+                onChange={(e) => updateKeyForm("quotaPeriod", e.target.value)}
+                className="h-10 rounded-lg border border-border bg-surface px-3 text-sm text-text-main outline-none focus:border-primary"
+              >
+                <option value="none">Unlimited</option>
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly</option>
+                <option value="monthly">Monthly</option>
+              </select>
+            </label>
+            <Input
+              label="Token Limit"
+              type="number"
+              min="1"
+              value={keyForm.quotaLimitTokens}
+              onChange={(e) => updateKeyForm("quotaLimitTokens", e.target.value)}
+              placeholder="100000"
+              disabled={keyForm.quotaPeriod === "none"}
+            />
+          </div>
+          <Input
+            label="Expiry Date"
+            type="datetime-local"
+            value={keyForm.expiresAt}
+            onChange={(e) => updateKeyForm("expiresAt", e.target.value)}
+          />
+          <Input
+            label={editingKey ? "New Usage PIN" : "Usage PIN"}
+            type="password"
+            minLength={6}
+            maxLength={128}
+            value={keyForm.usagePin}
+            onChange={(e) => updateKeyForm("usagePin", e.target.value)}
+            placeholder={editingKey ? "Leave blank to keep current PIN" : "Minimum 6 characters"}
+            hint={editingKey
+              ? "Only fill this field to replace the current usage login PIN."
+              : "Used with the key name to sign in at /key-usage."}
+            required={!editingKey}
+            autoComplete="new-password"
+          />
+          <div className="flex flex-col gap-2">
+            <span className="text-sm font-medium text-text-main">Model Access</span>
+            <div className="grid grid-cols-2 rounded-lg border border-border bg-surface-2 p-1">
+              {[
+                { value: "all", label: "All models" },
+                { value: "restricted", label: "Selected models" },
+              ].map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  onClick={() => updateKeyForm("modelAccess", option.value)}
+                  className={`h-8 rounded-md text-sm font-medium transition-colors ${
+                    keyForm.modelAccess === option.value
+                      ? "bg-surface text-text-main shadow-sm"
+                      : "text-text-muted hover:text-text-main"
+                  }`}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          {keyForm.modelAccess === "restricted" && (
+            <div className="rounded-lg border border-border overflow-hidden">
+              <div className="flex flex-col gap-2 border-b border-border bg-surface-2 p-3">
+                <div className="relative">
+                  <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-[18px] text-text-muted">
+                    search
+                  </span>
+                  <input
+                    type="search"
+                    value={modelSearch}
+                    onChange={(event) => setModelSearch(event.target.value)}
+                    placeholder="Search model or provider"
+                    className="h-9 w-full rounded-md border border-border bg-surface pl-9 pr-3 text-sm text-text-main outline-none focus:border-primary"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-3 text-xs">
+                  <span className="text-text-muted">
+                    {keyForm.allowedModels.length} selected
+                  </span>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={selectVisibleModels}
+                      className="font-medium text-primary hover:opacity-80"
+                      disabled={filteredModels.length === 0}
+                    >
+                      Select visible
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateKeyForm("allowedModels", [])}
+                      className="font-medium text-text-muted hover:text-text-main"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div className="max-h-56 overflow-y-auto">
+                {modelCatalogStatus === "loading" ? (
+                  <p className="p-4 text-center text-sm text-text-muted">Loading models...</p>
+                ) : modelCatalogStatus === "error" ? (
+                  <div className="flex items-center justify-between gap-3 p-4">
+                    <span className="text-sm text-red-500">Could not load models</span>
+                    <button
+                      type="button"
+                      onClick={loadModelCatalog}
+                      className="text-sm font-medium text-primary"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                ) : filteredModels.length === 0 ? (
+                  <p className="p-4 text-center text-sm text-text-muted">No matching models</p>
+                ) : (
+                  filteredModels.map((model) => (
+                    <label
+                      key={model.id}
+                      className="flex min-h-11 cursor-pointer items-center gap-3 border-b border-border-subtle px-3 py-2 last:border-b-0 hover:bg-surface-2"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={keyForm.allowedModels.includes(model.id)}
+                        onChange={() => toggleAllowedModel(model.id)}
+                        className="h-4 w-4 shrink-0 accent-primary"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium text-text-main">{model.id}</span>
+                        <span className="block truncate text-xs text-text-muted">
+                          {model.owned_by || "custom"}{model.kind ? ` / ${model.kind}` : ""}
+                        </span>
+                      </span>
+                    </label>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+          <p className="text-xs text-text-muted">
+            Quota and model access are enforced before provider routing. Existing request history is not changed.
+          </p>
           <div className="flex gap-2">
-            <Button onClick={handleCreateKey} fullWidth disabled={!newKeyName.trim()}>
-              Create
+            <Button
+              onClick={editingKey ? handleUpdateKey : handleCreateKey}
+              fullWidth
+              disabled={!isKeyFormValid()}
+            >
+              {editingKey ? "Save" : "Create"}
             </Button>
             <Button
               onClick={() => {
                 setShowAddModal(false);
-                setNewKeyName("");
+                resetKeyForm();
               }}
               variant="ghost"
               fullWidth

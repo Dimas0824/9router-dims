@@ -21,6 +21,7 @@ function loadJwtSecret() {
 }
 
 const SECRET = new TextEncoder().encode(loadJwtSecret());
+export const KEY_USAGE_COOKIE = "key_usage_session";
 
 export function shouldUseSecureCookie(request) {
   const forceSecureCookie = process.env.AUTH_COOKIE_SECURE === "true";
@@ -40,8 +41,8 @@ export async function createDashboardAuthToken(claims = {}) {
 export async function verifyDashboardAuthToken(token) {
   if (!token) return false;
   try {
-    await jwtVerify(token, SECRET);
-    return true;
+    const { payload } = await jwtVerify(token, SECRET);
+    return payload.authenticated === true && payload.scope !== "key-usage";
   } catch {
     return false;
   }
@@ -51,7 +52,7 @@ export async function getDashboardAuthSession(token) {
   if (!token) return null;
   try {
     const { payload } = await jwtVerify(token, SECRET);
-    return payload;
+    return payload.authenticated === true && payload.scope !== "key-usage" ? payload : null;
   } catch {
     return null;
   }
@@ -69,6 +70,40 @@ export async function setDashboardAuthCookie(cookieStore, request, claims = {}) 
 
 export function clearDashboardAuthCookie(cookieStore) {
   cookieStore.delete("auth_token");
+}
+
+export async function createKeyUsageAuthToken(keyId) {
+  return new SignJWT({ scope: "key-usage", keyId })
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuedAt()
+    .setExpirationTime("8h")
+    .sign(SECRET);
+}
+
+export async function getKeyUsageAuthSession(token) {
+  if (!token) return null;
+  try {
+    const { payload } = await jwtVerify(token, SECRET);
+    if (payload.scope !== "key-usage" || typeof payload.keyId !== "string") return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export async function setKeyUsageAuthCookie(cookieStore, request, keyId) {
+  const token = await createKeyUsageAuthToken(keyId);
+  cookieStore.set(KEY_USAGE_COOKIE, token, {
+    httpOnly: true,
+    secure: shouldUseSecureCookie(request),
+    sameSite: "strict",
+    path: "/",
+    maxAge: 8 * 60 * 60,
+  });
+}
+
+export function clearKeyUsageAuthCookie(cookieStore) {
+  cookieStore.delete(KEY_USAGE_COOKIE);
 }
 
 // Verify the current dashboard password (re-auth for sensitive actions).

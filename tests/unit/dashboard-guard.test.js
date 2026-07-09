@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
     body,
   })),
   getSettings: vi.fn(),
-  validateApiKey: vi.fn(),
+  validateApiKeyStatus: vi.fn(),
   getConsistentMachineId: vi.fn(),
   verifyDashboardAuthToken: vi.fn(),
 }));
@@ -22,7 +22,7 @@ vi.mock("next/server", () => ({
 
 vi.mock("@/lib/localDb", () => ({
   getSettings: mocks.getSettings,
-  validateApiKey: mocks.validateApiKey,
+  validateApiKeyStatus: mocks.validateApiKeyStatus,
 }));
 
 vi.mock("@/shared/utils/machineId", () => ({
@@ -49,7 +49,7 @@ describe("dashboard guard public LLM API access", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.getSettings.mockResolvedValue({ requireLogin: true });
-    mocks.validateApiKey.mockResolvedValue(false);
+    mocks.validateApiKeyStatus.mockResolvedValue({ valid: false, reason: "invalid", httpStatus: 401, message: "Invalid API key" });
     mocks.getConsistentMachineId.mockResolvedValue("cli-token");
     mocks.verifyDashboardAuthToken.mockResolvedValue(false);
   });
@@ -58,7 +58,7 @@ describe("dashboard guard public LLM API access", () => {
     const response = await proxy(request("/v1/chat/completions", { host: "localhost:20128" }));
 
     expect(response).toBe(mocks.nextResponse);
-    expect(mocks.validateApiKey).not.toHaveBeenCalled();
+    expect(mocks.validateApiKeyStatus).not.toHaveBeenCalled();
   });
 
   it("rejects remote Host-spoof when real peer IP is non-loopback", async () => {
@@ -78,7 +78,7 @@ describe("dashboard guard public LLM API access", () => {
     }));
 
     expect(response).toBe(mocks.nextResponse);
-    expect(mocks.validateApiKey).not.toHaveBeenCalled();
+    expect(mocks.validateApiKeyStatus).not.toHaveBeenCalled();
   });
 
   it("rejects remote rewritten public LLM API without API key", async () => {
@@ -92,7 +92,7 @@ describe("dashboard guard public LLM API access", () => {
     const response = await proxy(request("/api/v1/chat/completions", { host: "localhost:20128" }));
 
     expect(response).toBe(mocks.nextResponse);
-    expect(mocks.validateApiKey).not.toHaveBeenCalled();
+    expect(mocks.validateApiKeyStatus).not.toHaveBeenCalled();
   });
 
   it("rejects remote beta public LLM API without API key", async () => {
@@ -117,7 +117,7 @@ describe("dashboard guard public LLM API access", () => {
   });
 
   it("allows remote codex rewrite with valid API key", async () => {
-    mocks.validateApiKey.mockResolvedValue(true);
+    mocks.validateApiKeyStatus.mockResolvedValue({ valid: true, reason: "ok", httpStatus: 200, message: "OK" });
 
     const response = await proxy(request("/codex/x", {
       host: "router.example.com",
@@ -125,11 +125,11 @@ describe("dashboard guard public LLM API access", () => {
     }));
 
     expect(response).toBe(mocks.nextResponse);
-    expect(mocks.validateApiKey).toHaveBeenCalledWith("sk-valid");
+    expect(mocks.validateApiKeyStatus).toHaveBeenCalledWith("sk-valid");
   });
 
   it("allows remote public LLM API with valid bearer API key", async () => {
-    mocks.validateApiKey.mockResolvedValue(true);
+    mocks.validateApiKeyStatus.mockResolvedValue({ valid: true, reason: "ok", httpStatus: 200, message: "OK" });
 
     const response = await proxy(request("/api/v1/chat/completions", {
       host: "router.example.com",
@@ -137,11 +137,11 @@ describe("dashboard guard public LLM API access", () => {
     }));
 
     expect(response).toBe(mocks.nextResponse);
-    expect(mocks.validateApiKey).toHaveBeenCalledWith("sk-valid");
+    expect(mocks.validateApiKeyStatus).toHaveBeenCalledWith("sk-valid");
   });
 
   it("allows remote public LLM API with valid x-api-key", async () => {
-    mocks.validateApiKey.mockResolvedValue(true);
+    mocks.validateApiKeyStatus.mockResolvedValue({ valid: true, reason: "ok", httpStatus: 200, message: "OK" });
 
     const response = await proxy(request("/v1/web/fetch", {
       host: "router.example.com",
@@ -149,11 +149,11 @@ describe("dashboard guard public LLM API access", () => {
     }));
 
     expect(response).toBe(mocks.nextResponse);
-    expect(mocks.validateApiKey).toHaveBeenCalledWith("sk-valid");
+    expect(mocks.validateApiKeyStatus).toHaveBeenCalledWith("sk-valid");
   });
 
   it("allows remote rewritten beta public LLM API with valid API key", async () => {
-    mocks.validateApiKey.mockResolvedValue(true);
+    mocks.validateApiKeyStatus.mockResolvedValue({ valid: true, reason: "ok", httpStatus: 200, message: "OK" });
 
     const response = await proxy(request("/api/v1beta/models", {
       host: "router.example.com",
@@ -161,11 +161,11 @@ describe("dashboard guard public LLM API access", () => {
     }));
 
     expect(response).toBe(mocks.nextResponse);
-    expect(mocks.validateApiKey).toHaveBeenCalledWith("sk-valid");
+    expect(mocks.validateApiKeyStatus).toHaveBeenCalledWith("sk-valid");
   });
 
   it("allows remote beta public LLM API with valid Google API key header", async () => {
-    mocks.validateApiKey.mockResolvedValue(true);
+    mocks.validateApiKeyStatus.mockResolvedValue({ valid: true, reason: "ok", httpStatus: 200, message: "OK" });
 
     const response = await proxy(request("/v1beta/models", {
       host: "router.example.com",
@@ -173,18 +173,18 @@ describe("dashboard guard public LLM API access", () => {
     }));
 
     expect(response).toBe(mocks.nextResponse);
-    expect(mocks.validateApiKey).toHaveBeenCalledWith("sk-valid");
+    expect(mocks.validateApiKeyStatus).toHaveBeenCalledWith("sk-valid");
   });
 
   it("allows remote beta public LLM API with valid Google key query parameter", async () => {
-    mocks.validateApiKey.mockResolvedValue(true);
+    mocks.validateApiKeyStatus.mockResolvedValue({ valid: true, reason: "ok", httpStatus: 200, message: "OK" });
 
     const response = await proxy(request("/v1beta/models?key=sk-valid", {
       host: "router.example.com",
     }));
 
     expect(response).toBe(mocks.nextResponse);
-    expect(mocks.validateApiKey).toHaveBeenCalledWith("sk-valid");
+    expect(mocks.validateApiKeyStatus).toHaveBeenCalledWith("sk-valid");
   });
 });
 
@@ -192,7 +192,7 @@ describe("dashboard guard local-only access", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.getSettings.mockResolvedValue({ requireLogin: true });
-    mocks.validateApiKey.mockResolvedValue(false);
+    mocks.validateApiKeyStatus.mockResolvedValue({ valid: false, reason: "invalid", httpStatus: 401, message: "Invalid API key" });
     mocks.getConsistentMachineId.mockResolvedValue("cli-token");
     mocks.verifyDashboardAuthToken.mockResolvedValue(false);
   });

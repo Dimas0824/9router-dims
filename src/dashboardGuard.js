@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getSettings, validateApiKey } from "@/lib/localDb";
+import { getSettings, validateApiKeyStatus } from "@/lib/localDb";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
 import { verifyDashboardAuthToken } from "@/lib/auth/dashboardSession";
 
@@ -29,6 +29,7 @@ const PUBLIC_API_PATHS = [
   "/api/auth/oidc",
   "/api/version",
   "/api/settings/require-login",
+  "/api/key-usage",
 ];
 
 // Public top-level prefixes (LLM API endpoints with their own API key auth).
@@ -127,16 +128,18 @@ function extractApiKey(request) {
   return request.nextUrl.searchParams?.get("key") || null;
 }
 
-async function hasValidApiKey(request) {
+async function getApiKeyValidation(request) {
   const apiKey = extractApiKey(request);
-  if (!apiKey) return false;
-  return await validateApiKey(apiKey);
+  if (!apiKey) {
+    return { valid: false, reason: "missing", httpStatus: 401, message: "API key required for remote API access" };
+  }
+  return await validateApiKeyStatus(apiKey);
 }
 
 async function canAccessPublicLlmApi(request) {
   if (isLocalRequest(request)) return true;
   if (await hasValidCliToken(request)) return true;
-  return await hasValidApiKey(request);
+  return (await getApiKeyValidation(request)).valid;
 }
 
 async function canAccessLocalOnlyRoute(request) {
@@ -198,8 +201,13 @@ export async function proxy(request) {
   }
 
   if (isPublicLlmApi(pathname)) {
-    if (await canAccessPublicLlmApi(request)) return NextResponse.next();
-    return NextResponse.json({ error: "API key required for remote API access" }, { status: 401 });
+    if (isLocalRequest(request) || await hasValidCliToken(request)) return NextResponse.next();
+    const validation = await getApiKeyValidation(request);
+    if (validation.valid) return NextResponse.next();
+    return NextResponse.json(
+      { error: validation.message || "API key required for remote API access", reason: validation.reason },
+      { status: validation.httpStatus || 401 }
+    );
   }
 
   // Deny-by-default for /api/* — public allow-list bypasses, everything else requires auth.
