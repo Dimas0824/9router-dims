@@ -37,21 +37,31 @@ function createSilentWavFile() {
   return new Blob([buffer], { type: "audio/wav" });
 }
 
-async function getInternalHeaders() {
-  let apiKey = null;
-  try {
-    const keys = await getApiKeys();
-    apiKey = keys.find((k) => k.isActive !== false)?.key || null;
-  } catch {}
+async function getInternalHeaders(options = {}) {
+  const hasProvidedApiKey = Object.prototype.hasOwnProperty.call(options, "apiKey");
+  let apiKey = hasProvidedApiKey ? options.apiKey : null;
+  if (!hasProvidedApiKey) {
+    try {
+      const keys = await getApiKeys();
+      apiKey = keys.find((k) => k.isActive !== false)?.key || null;
+    } catch {}
+  }
 
   const headers = { "Content-Type": "application/json" };
   if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
-  headers["x-9r-cli-token"] = await getConsistentMachineId(CLI_TOKEN_SALT);
+  if (options.includeCliToken !== false) {
+    headers["x-9r-cli-token"] = await getConsistentMachineId(CLI_TOKEN_SALT);
+  }
   return headers;
 }
 
-export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:${process.env.PORT || UPDATER_CONFIG.appPort}`) {
-  const headers = await getInternalHeaders();
+export async function pingModelByKind(
+  model,
+  kind,
+  baseUrl = `http://127.0.0.1:${process.env.PORT || UPDATER_CONFIG.appPort}`,
+  options = {}
+) {
+  const headers = await getInternalHeaders(options);
   const start = Date.now();
 
   if (kind === "embedding") {
@@ -126,6 +136,47 @@ export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:$
     const text = typeof parsed?.text === "string" ? parsed.text : "";
     if (!text.trim()) {
       return { ok: false, latencyMs, status: res.status, error: "Provider returned no transcription text for this model" };
+    }
+    return { ok: true, latencyMs, error: null, status: res.status };
+  }
+
+  if (kind === "tts") {
+    const res = await fetch(`${baseUrl}/api/v1/audio/speech`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ model, input: "test", response_format: "mp3" }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const latencyMs = Date.now() - start;
+    const body = await res.arrayBuffer().catch(() => new ArrayBuffer(0));
+    if (!res.ok) {
+      return { ok: false, latencyMs, error: `HTTP ${res.status}`, status: res.status };
+    }
+    if (body.byteLength === 0) {
+      return { ok: false, latencyMs, status: res.status, error: "Provider returned no audio data" };
+    }
+    return { ok: true, latencyMs, error: null, status: res.status };
+  }
+
+  if (kind === "webSearch" || kind === "webFetch") {
+    const isSearch = kind === "webSearch";
+    const endpoint = isSearch ? "/api/v1/search" : "/api/v1/web/fetch";
+    const payload = isSearch
+      ? { model, query: "OpenAI", max_results: 1 }
+      : { model, url: "https://example.com", max_characters: 100 };
+    const res = await fetch(`${baseUrl}${endpoint}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(15000),
+    });
+    const latencyMs = Date.now() - start;
+    const rawText = await res.text().catch(() => "");
+    if (!res.ok) {
+      let parsed = null;
+      try { parsed = rawText ? JSON.parse(rawText) : null; } catch {}
+      const detail = parsed?.error?.message || parsed?.error || rawText;
+      return { ok: false, latencyMs, error: `HTTP ${res.status}${detail ? `: ${String(detail).slice(0, 240)}` : ""}`, status: res.status };
     }
     return { ok: true, latencyMs, error: null, status: res.status };
   }

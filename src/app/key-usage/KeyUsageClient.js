@@ -97,6 +97,8 @@ export default function KeyUsageClient() {
   const [modelSearch, setModelSearch] = useState("");
   const [selectedModel, setSelectedModel] = useState("");
   const [showApiKey, setShowApiKey] = useState(true);
+  const [modelTests, setModelTests] = useState({});
+  const [testingModelId, setTestingModelId] = useState("");
 
   const loadSession = async () => {
     const response = await fetch("/api/key-usage/session", {
@@ -173,6 +175,39 @@ export default function KeyUsageClient() {
     setName("");
     setPin("");
     setModelSearch("");
+    setModelTests({});
+  };
+
+  const handleTestModel = async (model) => {
+    if (testingModelId) return;
+    setTestingModelId(model.id);
+    setModelTests((current) => ({
+      ...current,
+      [model.id]: { state: "testing" },
+    }));
+
+    try {
+      const response = await fetch("/api/key-usage/session/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ model: model.id }),
+      });
+      const result = await response.json();
+      setModelTests((current) => ({
+        ...current,
+        [model.id]: result.ok
+          ? { state: "available", latencyMs: result.latencyMs }
+          : { state: "error", error: result.error || "Model test failed" },
+      }));
+    } catch {
+      setModelTests((current) => ({
+        ...current,
+        [model.id]: { state: "error", error: "Unable to reach model test endpoint" },
+      }));
+    } finally {
+      setTestingModelId("");
+    }
   };
 
   if (loading) {
@@ -349,26 +384,66 @@ OPENAI_MODEL=${selectedModel}`;
             {filteredModels.length === 0 ? (
               <p className="p-6 text-center text-sm text-text-muted">No matching models</p>
             ) : (
-              filteredModels.map((model) => (
-                <button
-                  key={model.id}
-                  type="button"
-                  onClick={() => setSelectedModel(model.id)}
-                  className={`flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-left transition-colors ${
-                    selectedModel === model.id ? "bg-primary/10" : "hover:bg-surface-2"
-                  }`}
-                >
-                  <span className="min-w-0">
-                    <span className="block truncate text-sm font-medium text-text-main">{model.id}</span>
-                    <span className="block text-xs text-text-muted">
-                      {model.owned_by || "custom"}{model.kind ? ` / ${model.kind}` : ""}
-                    </span>
-                  </span>
-                  {selectedModel === model.id ? (
-                    <span className="material-symbols-outlined text-[18px] text-primary">check_circle</span>
-                  ) : null}
-                </button>
-              ))
+              filteredModels.map((model) => {
+                const test = modelTests[model.id];
+                return (
+                  <div
+                    key={model.id}
+                    className={`flex items-center gap-2 rounded-md pr-2 transition-colors ${
+                      selectedModel === model.id ? "bg-primary/10" : "hover:bg-surface-2"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setSelectedModel(model.id)}
+                      className="flex min-w-0 flex-1 items-center justify-between gap-3 px-3 py-2 text-left"
+                    >
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-medium text-text-main">{model.id}</span>
+                        <span className="block text-xs text-text-muted">
+                          {model.owned_by || "custom"}{model.kind ? ` / ${model.kind}` : ""}
+                        </span>
+                        {test?.state === "available" ? (
+                          <span className="block text-xs text-green-600 dark:text-green-400">
+                            Available · {test.latencyMs} ms
+                          </span>
+                        ) : test?.state === "error" ? (
+                          <span className="block truncate text-xs text-red-500" title={test.error}>
+                            {test.error}
+                          </span>
+                        ) : null}
+                      </span>
+                      {selectedModel === model.id ? (
+                        <span className="material-symbols-outlined text-[18px] text-primary">check_circle</span>
+                      ) : null}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleTestModel(model)}
+                      disabled={Boolean(testingModelId)}
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                        test?.state === "available"
+                          ? "text-green-600 hover:bg-green-500/10 dark:text-green-400"
+                          : test?.state === "error"
+                            ? "text-red-500 hover:bg-red-500/10"
+                            : "text-text-muted hover:bg-surface-3 hover:text-primary"
+                      }`}
+                      title={test?.state === "error" ? test.error : `Test ${model.id}`}
+                      aria-label={`Test ${model.id}`}
+                    >
+                      <span className={`material-symbols-outlined text-[18px] ${test?.state === "testing" ? "animate-spin" : ""}`}>
+                        {test?.state === "testing"
+                          ? "progress_activity"
+                          : test?.state === "available"
+                            ? "check_circle"
+                            : test?.state === "error"
+                              ? "error"
+                              : "science"}
+                      </span>
+                    </button>
+                  </div>
+                );
+              })
             )}
           </div>
         </section>

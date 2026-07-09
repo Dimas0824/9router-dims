@@ -245,10 +245,8 @@ export async function buildModelsList(kindFilter) {
       id: combo.name,
       object: "model",
       owned_by: "combo",
+      kind: combo.kind || LLM_KIND,
     };
-    if (combo.kind === "webSearch" || combo.kind === "webFetch") {
-      entry.kind = combo.kind;
-    }
     models.push(entry);
   }
 
@@ -267,6 +265,7 @@ export async function buildModelsList(kindFilter) {
           id: `${alias}/${model.id}`,
           object: "model",
           owned_by: alias,
+          kind: modelKind(model),
         });
       }
     }
@@ -285,6 +284,7 @@ export async function buildModelsList(kindFilter) {
         id: `${providerAlias}/${modelId}`,
         object: "model",
         owned_by: providerAlias,
+        kind: LLM_KIND,
       });
     }
   } else {
@@ -422,6 +422,7 @@ export async function buildModelsList(kindFilter) {
           id: `${outputAlias}/${modelId}`,
           object: "model",
           owned_by: outputAlias,
+          kind,
         };
         const caps = liveCapabilitiesById.get(modelId) || capabilitiesFromServiceKind(customKind || liveKind);
         if (caps) model.capabilities = caps;
