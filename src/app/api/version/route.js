@@ -37,6 +37,17 @@ function compareVersions(a, b) {
 }
 
 export async function GET() {
+  // The modified runner manages a forked source build separately from npm.
+  // Do not offer an npm update that would overwrite only the global CLI shim.
+  if (process.env.NINE_ROUTER_CUSTOM_RUNNER === "true") {
+    return Response.json({
+      currentVersion: pkg.version,
+      latestVersion: null,
+      hasUpdate: false,
+      managedBy: "custom-runner",
+    });
+  }
+
   const latestVersion = await fetchLatestVersion();
   const currentVersion = pkg.version;
   const hasUpdate = latestVersion ? compareVersions(latestVersion, currentVersion) > 0 : false;
